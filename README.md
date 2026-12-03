@@ -1,3 +1,34 @@
+# Preface (A note from The Forker)
+
+This project was forked by me, Rax Fichord, and then hacked to pieces.
+Mohammad, I'm sorry for mangling your nice project.  
+
+It is my intention, if I follow through, to add features that simplify
+management of multiple long-duration projects.  The original application design
+has features I can use from the terminals in which I live my life. Additional
+features that I would like to add (and I will update this list, removing them
+as I implement them), are:
+
+    * I would like a separate directory for each project and within that
+      directory a collection of files that make up the opening ticket and a
+      ticket for each subsequent update.
+    * Changing the Description field to be full document instead of a line.
+      (Hence the usefulness of a directory.)
+    * Adding note text for each update. (you probably already figured this
+      out.)
+    * Ability to review the entire project history in sequence with single
+      command, (eg. collated and piped to less)
+
+I do not work with a team so team features will not be added. I'll try to
+include a note about that to my LLM dev team and maybe that can keep the 
+team stuff updated.
+
+It is extremely likely that I will use OpenCode's Big Pickle, Anthropic's
+Claude, or other "AI" tools for working with code. If you don't like LLM
+generated code, this project probably won't be something you would like.
+
+I expect to die in obscurity and I'm OK with that.
+
 # helpdesk-cli
 
 A command-line tool for managing IT support tickets. Think of it like a simplified version of ServiceNow or WebTMA that runs entirely in your terminal. You can create tickets, assign them to teams, track whether they're being resolved fast enough, and generate reports showing how your help desk is performing.
