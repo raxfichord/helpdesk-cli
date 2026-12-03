@@ -1,9 +1,4 @@
 {
-  "printer": {
-    "category": "hardware",
-    "priority": "medium",
-    "description": "Printer model: ___ Location: ___ Issue: ___"
-  },
   "network-outage": {
     "category": "network",
     "priority": "critical",
