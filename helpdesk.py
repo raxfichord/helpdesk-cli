@@ -1,3 +1,5 @@
+#!/usr/bin/env python
+
 """Help Desk Ticket Logger — a local CLI ticketing system.
 
 A command-line tool for creating, tracking, and managing help desk
