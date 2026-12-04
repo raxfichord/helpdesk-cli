@@ -1,7 +1,7 @@
 # Preface (A note from The Forker)
 
 This project was forked by me, Rax Fichord, and then hacked to pieces.
-Mohammad, I'm sorry for mangling your nice project.  
+Mohammed, I'm sorry for mangling your nice project.  
 
 It is my intention, if I follow through, to add features that simplify
 management of multiple long-duration projects.  The original application design
