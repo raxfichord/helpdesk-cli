@@ -8,6 +8,7 @@ Run with:
 from __future__ import annotations
 
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -350,6 +351,281 @@ class TuiHelperTests(unittest.TestCase):
         self.assertIn("First", lines[headers[0] + 1])
         self.assertIn("Second", lines[headers[1] + 1])
         self.assertTrue(any("[N] New ticket" in line for line in lines))
+
+
+class DescriptionUpdateTests(unittest.TestCase):
+    @staticmethod
+    def _stdin(is_tty: bool) -> mock.Mock:
+        fake = mock.Mock()
+        fake.isatty.return_value = is_tty
+        return fake
+
+    @staticmethod
+    def _editor_script(source: str) -> list:
+        return [sys.executable, "-c", source]
+
+    def test_optional_multiline_keeps_current_on_immediate_period(self) -> None:
+        with mock.patch("builtins.input", side_effect=["."]):
+            with redirect_stdout(io.StringIO()):
+                self.assertIsNone(hd._prompt_optional_multiline("New description"))
+
+    def test_optional_multiline_reads_replacement_body(self) -> None:
+        with mock.patch(
+            "builtins.input", side_effect=["first line", "second line", "."]
+        ):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    hd._prompt_optional_multiline("New description"),
+                    "first line\nsecond line",
+                )
+
+    def test_editor_pre_populates_and_returns_edits(self) -> None:
+        editor = self._editor_script(
+            "import pathlib, sys;"
+            "p = pathlib.Path(sys.argv[1]);"
+            "p.write_text(p.read_text(encoding='utf-8').replace('typo', 'fixed'))"
+        )
+        with mock.patch.object(hd, "_tui_editor_command", return_value=editor):
+            with redirect_stdout(io.StringIO()):
+                launched, text = hd._edit_text_with_editor("a typo here")
+        self.assertTrue(launched)
+        self.assertEqual(text, "a fixed here")
+
+    def test_editor_returns_none_when_unchanged(self) -> None:
+        editor = self._editor_script("import sys; sys.exit(0)")
+        with mock.patch.object(hd, "_tui_editor_command", return_value=editor):
+            with redirect_stdout(io.StringIO()):
+                launched, text = hd._edit_text_with_editor("unchanged")
+        self.assertTrue(launched)
+        self.assertIsNone(text)
+
+    def test_editor_reports_not_launched_without_command(self) -> None:
+        with mock.patch.object(hd, "_tui_editor_command", return_value=[]):
+            self.assertEqual(hd._edit_text_with_editor("body"), (False, None))
+
+    def test_prompt_uses_editor_with_current_text(self) -> None:
+        editor = self._editor_script(
+            "import pathlib, sys;"
+            "p = pathlib.Path(sys.argv[1]);"
+            "assert p.read_text(encoding='utf-8') == 'Old body';"
+            "p.write_text('Old body extended')"
+        )
+        with mock.patch.object(hd, "_tui_editor_command", return_value=editor):
+            with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+                with redirect_stdout(io.StringIO()):
+                    text = hd._prompt_description_update("Old body")
+        self.assertEqual(text, "Old body extended")
+
+    def test_prompt_falls_back_to_line_input_without_editor(self) -> None:
+        with mock.patch.object(hd, "_tui_editor_command", return_value=[]):
+            with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+                with mock.patch("builtins.input", side_effect=["replacement", "."]):
+                    with redirect_stdout(io.StringIO()):
+                        text = hd._prompt_description_update("Old body")
+        self.assertEqual(text, "replacement")
+
+    def test_tui_update_legacy_changes_description(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = hd.TicketStore(str(Path(tmp) / "tickets.json"))
+            ticket = hd.Ticket(
+                title="Printer jam",
+                description="Old body",
+                category=hd.Category.HARDWARE,
+                priority=hd.Priority.MEDIUM,
+            )
+            store.save([ticket])
+
+            answers = [ticket.id, "", "", "", "New body line 1", "New body line 2", "."]
+            with mock.patch.object(hd.sys, "stdin", self._stdin(False)):
+                with mock.patch("builtins.input", side_effect=answers):
+                    with redirect_stdout(io.StringIO()):
+                        message = hd._tui_update(store)
+
+            self.assertIn("updated", message.lower())
+            reloaded = store.load()[0]
+            self.assertEqual(reloaded.description, "New body line 1\nNew body line 2")
+            self.assertTrue(
+                any(
+                    event["action"] == "description_changed"
+                    for event in reloaded.history
+                )
+            )
+
+    def test_tui_project_update_changes_description(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = hd.ProjectStore(tmp)
+            store.create_project("demo")
+            store.save_ticket(
+                "demo",
+                make_ticket(
+                    "aaaa1111",
+                    "Opening",
+                    "Old body",
+                    "2026-12-01T10:00:00+00:00",
+                ),
+            )
+            project = store.get_project("demo")
+            assert project is not None
+            answers = ["", "", "", "New body", "."]
+            with mock.patch.object(hd.sys, "stdin", self._stdin(False)):
+                with mock.patch("builtins.input", side_effect=answers):
+                    with redirect_stdout(io.StringIO()):
+                        message = hd._tui_update_project_ticket(
+                            store, "demo", project.tickets[0]
+                        )
+
+            self.assertIn("updated", message.lower())
+            reloaded = store.get_project("demo")
+            assert reloaded is not None
+            self.assertEqual(reloaded.tickets[0].description, "New body")
+
+    def test_tui_project_update_applies_editor_edit(self) -> None:
+        editor = self._editor_script(
+            "import pathlib, sys;"
+            "p = pathlib.Path(sys.argv[1]);"
+            "p.write_text(p.read_text(encoding='utf-8') + ' extended')"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            store = hd.ProjectStore(tmp)
+            store.create_project("demo")
+            store.save_ticket(
+                "demo",
+                make_ticket(
+                    "aaaa1111",
+                    "Opening",
+                    "Old body",
+                    "2026-12-01T10:00:00+00:00",
+                ),
+            )
+            project = store.get_project("demo")
+            assert project is not None
+            with mock.patch.object(hd, "_tui_editor_command", return_value=editor):
+                with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+                    with mock.patch.object(
+                        hd, "_tui_read_key", side_effect=["enter", "enter", "enter"]
+                    ):
+                        with redirect_stdout(io.StringIO()):
+                            message = hd._tui_update_project_ticket(
+                                store, "demo", project.tickets[0]
+                            )
+
+            self.assertIn("updated", message.lower())
+            reloaded = store.get_project("demo")
+            assert reloaded is not None
+            self.assertEqual(reloaded.tickets[0].description, "Old body extended")
+
+    def test_tui_project_update_keeps_description_on_period(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = hd.ProjectStore(tmp)
+            store.create_project("demo")
+            store.save_ticket(
+                "demo",
+                make_ticket(
+                    "aaaa1111",
+                    "Opening",
+                    "Old body",
+                    "2026-12-01T10:00:00+00:00",
+                ),
+            )
+            project = store.get_project("demo")
+            assert project is not None
+            with mock.patch.object(hd.sys, "stdin", self._stdin(False)):
+                with mock.patch("builtins.input", side_effect=["", "", "", "."]):
+                    with redirect_stdout(io.StringIO()):
+                        message = hd._tui_update_project_ticket(
+                            store, "demo", project.tickets[0]
+                        )
+
+            self.assertIn("no changes", message.lower())
+            reloaded = store.get_project("demo")
+            assert reloaded is not None
+            self.assertEqual(reloaded.tickets[0].description, "Old body")
+
+
+class SelectPromptTests(unittest.TestCase):
+    IDS = ["ab45c55a", "ab2c55ba", "2aaa4b66", "43ecc543", "4b34cd3d"]
+
+    @staticmethod
+    def _stdin(is_tty: bool) -> mock.Mock:
+        fake = mock.Mock()
+        fake.isatty.return_value = is_tty
+        return fake
+
+    def test_unique_prefix_is_case_insensitive(self) -> None:
+        choice, matches = hd._resolve_select("L", ["low", "medium", "high"])
+        self.assertEqual(choice, "low")
+        self.assertEqual(matches, ["low"])
+
+    def test_shortest_unique_prefix_for_priorities(self) -> None:
+        choices = ["low", "medium", "high", "critical"]
+        for typed, expected in [("l", "low"), ("m", "medium"), ("h", "high"), ("c", "critical")]:
+            with self.subTest(typed=typed):
+                self.assertEqual(hd._resolve_select(typed, choices)[0], expected)
+
+    def test_ambiguous_prefix_returns_no_choice(self) -> None:
+        choice, matches = hd._resolve_select("ab", self.IDS)
+        self.assertIsNone(choice)
+        self.assertEqual(matches, ["ab45c55a", "ab2c55ba"])
+
+    def test_ids_disambiguate_by_first_differing_character(self) -> None:
+        self.assertEqual(hd._resolve_select("2", self.IDS)[0], "2aaa4b66")
+        self.assertEqual(hd._resolve_select("ab4", self.IDS)[0], "ab45c55a")
+        self.assertEqual(hd._resolve_select("ab2", self.IDS)[0], "ab2c55ba")
+
+    def test_exact_value_wins_over_longer_prefix_matches(self) -> None:
+        self.assertEqual(hd._resolve_select("a", ["a", "ab"])[0], "a")
+
+    def test_blank_uses_default_or_allows_empty(self) -> None:
+        self.assertEqual(hd._resolve_select("", ["a", "b"], default="b")[0], "b")
+        self.assertEqual(hd._resolve_select("", ["a", "b"], allow_empty=True)[0], "")
+        self.assertIsNone(hd._resolve_select("", ["a", "b"])[0])
+
+    def test_prompt_choice_accepts_unique_prefix(self) -> None:
+        with mock.patch("builtins.input", side_effect=["c"]):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    hd._prompt_choice("Priority", ["low", "medium", "high", "critical"]),
+                    "critical",
+                )
+
+    def test_prompt_select_reports_ambiguous_then_accepts(self) -> None:
+        output = io.StringIO()
+        with mock.patch.object(hd.sys, "stdin", self._stdin(False)):
+            with mock.patch("builtins.input", side_effect=["ab", "ab4"]):
+                with redirect_stdout(output):
+                    choice = hd._prompt_select("Ticket ID", self.IDS)
+        self.assertEqual(choice, "ab45c55a")
+        self.assertIn("Ambiguous prefix 'ab'", output.getvalue())
+
+    def test_select_block_highlights_only_matches(self) -> None:
+        with mock.patch.object(hd.color, "enabled", True):
+            lines = hd._select_block("Ticket ID", "ab", self.IDS, None, False, 80)
+        rendered = "\n".join(lines)
+        self.assertIn(f"{hd.color.REVERSE}ab{hd.color.RESET}45c55a", rendered)
+        self.assertNotIn("2aaa4b66", rendered)
+
+    def test_live_prompt_highlights_and_accepts(self) -> None:
+        output = io.StringIO()
+        keys = ["a", "b", "4", "enter"]
+        with mock.patch.object(hd.color, "enabled", True):
+            with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+                with mock.patch.object(hd, "_tui_read_key", side_effect=keys):
+                    with mock.patch.object(
+                        hd.shutil,
+                        "get_terminal_size",
+                        return_value=os.terminal_size((80, 24)),
+                    ):
+                        with redirect_stdout(output):
+                            choice = hd._prompt_select("Ticket ID", self.IDS)
+        self.assertEqual(choice, "ab45c55a")
+        self.assertIn(f"{hd.color.REVERSE}ab{hd.color.RESET}45c55a", output.getvalue())
+
+    def test_live_prompt_cancels_on_escape(self) -> None:
+        with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+            with mock.patch.object(hd, "_tui_read_key", return_value="esc"):
+                with redirect_stdout(io.StringIO()):
+                    with self.assertRaises(EOFError):
+                        hd._prompt_select("Ticket ID", self.IDS)
 
 
 if __name__ == "__main__":

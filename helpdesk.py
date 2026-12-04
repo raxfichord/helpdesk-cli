@@ -58,6 +58,8 @@ class _Color:
     GREEN = "\033[32m"
     YELLOW = "\033[33m"
     BOLD = "\033[1m"
+    DIM = "\033[2m"
+    REVERSE = "\033[7m"
     RESET = "\033[0m"
 
     def __init__(self) -> None:
@@ -93,6 +95,14 @@ class _Color:
     def bold(self, text: str) -> str:
         """Apply bold styling to text."""
         return self._wrap(self.BOLD, text)
+
+    def dim(self, text: str) -> str:
+        """Apply dim styling to text."""
+        return self._wrap(self.DIM, text)
+
+    def reverse(self, text: str) -> str:
+        """Apply reverse-video styling to text."""
+        return self._wrap(self.REVERSE, text)
 
 
 color = _Color()
@@ -1205,13 +1215,253 @@ def _fill_template_description(template_desc: str) -> str:
 # Helper utilities
 # ---------------------------------------------------------------------------
 
+def _select_matches(typed: str, choices: List[str]) -> List[str]:
+    """Return choices whose text starts with *typed* (case-insensitive)."""
+    prefix = typed.strip().lower()
+    if not prefix:
+        return list(choices)
+    return [choice for choice in choices if choice.lower().startswith(prefix)]
+
+
+def _resolve_select(
+    typed: str,
+    choices: List[str],
+    default: Optional[str] = None,
+    allow_empty: bool = False,
+) -> Tuple[Optional[str], List[str]]:
+    """Resolve a typed prefix to a single choice.
+
+    An exact value wins.  Otherwise the prefix must match exactly one
+    choice.  A blank entry accepts *default* (or returns ``""`` when
+    *allow_empty* is set).
+
+    Args:
+        typed: The characters entered so far.
+        choices: The allowed values.
+        default: Value accepted when the user presses Enter on a blank line.
+        allow_empty: Whether a blank entry is a valid value.
+
+    Returns:
+        A ``(choice, matches)`` pair.  ``choice`` is ``None`` when the entry
+        is blank without a default, matches nothing, or is ambiguous.
+    """
+    typed = typed.strip()
+    if not typed:
+        if default is not None:
+            return default, [default]
+        if allow_empty:
+            return "", []
+        return None, []
+
+    lowered = typed.lower()
+    exact = [choice for choice in choices if choice.lower() == lowered]
+    if exact:
+        return exact[0], exact
+
+    matches = [
+        choice for choice in choices if choice.lower().startswith(lowered)
+    ]
+    if len(matches) == 1:
+        return matches[0], matches
+    return None, matches
+
+
+def _render_select_choice(
+    choice: str,
+    typed: str,
+    annotation: Optional[str] = None,
+) -> str:
+    """Render one choice with the typed prefix highlighted."""
+    length = len(typed.strip())
+    if length and color.enabled:
+        text = color.reverse(choice[:length]) + choice[length:]
+    else:
+        text = choice
+    if annotation:
+        text = f"{text}  {color.dim(annotation)}"
+    return text
+
+
+def _select_block(
+    prompt_text: str,
+    typed: str,
+    choices: List[str],
+    annotations: Optional[Dict[str, str]],
+    inline_choices: bool,
+    width: int,
+    default: Optional[str] = None,
+    allow_empty: bool = False,
+) -> List[str]:
+    """Build the redrawable lines for an interactive selection prompt."""
+    inline = f" [{', '.join(choices)}]" if inline_choices else ""
+    hint = ""
+    if default is not None:
+        hint = f" (Enter keeps {default})"
+    elif allow_empty:
+        hint = " (Enter skips)"
+    lines = [f"{prompt_text}{inline}{hint}: {typed}"]
+
+    if not typed.strip() and inline_choices and not annotations:
+        return lines
+
+    matches = _select_matches(typed, choices)
+    if not matches:
+        lines.append(color.dim("    (no matches)"))
+        return lines
+
+    limit = 10
+    for choice in matches[:limit]:
+        annotation = annotations.get(choice) if annotations else None
+        if annotation:
+            room = max(0, width - len(choice) - 10)
+            annotation = _truncate(annotation, room) if room else ""
+        lines.append("    " + _render_select_choice(choice, typed, annotation or None))
+    if len(matches) > limit:
+        lines.append(color.dim(f"    … {len(matches) - limit} more"))
+    return lines
+
+
+def _erase_select_block(count: int) -> None:
+    """Move up and clear *count* lines previously drawn for a prompt."""
+    if count <= 0:
+        return
+    sys.stdout.write(f"\033[{count}A")
+    for _ in range(count):
+        sys.stdout.write("\r\033[2K\033[1B")
+    sys.stdout.write(f"\033[{count}A\r")
+    sys.stdout.flush()
+
+
+def _prompt_select_line(
+    prompt_text: str,
+    choices: List[str],
+    default: Optional[str],
+    allow_empty: bool,
+    annotations: Optional[Dict[str, str]],
+) -> str:
+    """Line-oriented fallback used when live key input is unavailable."""
+    choices_str = ", ".join(choices)
+    lowered = [choice.lower() for choice in choices]
+    default_value = default.lower() if default else None
+    hint = (
+        f" (Enter keeps {default_value})"
+        if default_value in lowered
+        else ""
+    )
+    while True:
+        typed = input(f"{prompt_text} [{choices_str}]{hint}: ").strip()
+        choice, matches = _resolve_select(typed, choices, default, allow_empty)
+        if choice is not None:
+            return choice
+        if not matches:
+            print(f"  Invalid choice. Please enter one of: {choices_str}")
+        else:
+            shown = ", ".join(matches[:8])
+            more = f" (+{len(matches) - 8} more)" if len(matches) > 8 else ""
+            print(f"  Ambiguous prefix '{typed}'. Matches: {shown}{more}")
+
+
+def _prompt_select(
+    prompt_text: str,
+    choices: List[str],
+    *,
+    default: Optional[str] = None,
+    allow_empty: bool = False,
+    annotations: Optional[Dict[str, str]] = None,
+) -> str:
+    """Prompt the user to pick from a list by shortest unique prefix.
+
+    On a terminal, keystrokes are read live and the matching choices are
+    redrawn with the typed prefix highlighted.  The user presses Enter to
+    accept once the prefix identifies a single choice.  Otherwise the entry
+    is read a line at a time.
+
+    Args:
+        prompt_text: The label shown before the options.
+        choices: The allowed values.
+        default: Value accepted when the user presses Enter with no input.
+        allow_empty: Whether a blank entry is a valid value.
+        annotations: Optional extra text shown beside each choice.
+
+    Returns:
+        The selected choice (or ``""`` when *allow_empty* applies).
+
+    Raises:
+        EOFError: When the user cancels or reaches end-of-file.
+    """
+    if not choices:
+        return "" if allow_empty else default or ""
+
+    choices = [str(choice) for choice in choices]
+    if default is not None and default not in choices:
+        default = None
+    inline_choices = (
+        not annotations
+        and len(choices) <= 8
+        and sum(len(choice) for choice in choices) + 2 * len(choices) <= 60
+    )
+
+    if termios is None or tty is None or not sys.stdin.isatty():
+        return _prompt_select_line(
+            prompt_text, choices, default, allow_empty, annotations
+        )
+
+    typed = ""
+    drawn = 0
+    while True:
+        width = max(20, shutil.get_terminal_size().columns)
+        lines = _select_block(
+            prompt_text,
+            typed,
+            choices,
+            annotations,
+            inline_choices,
+            width,
+            default,
+            allow_empty,
+        )
+        _erase_select_block(drawn)
+        for line in lines:
+            sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+        drawn = len(lines)
+
+        try:
+            key = _tui_read_key()
+        except KeyboardInterrupt:
+            _erase_select_block(drawn)
+            raise
+        if key in ("eof", "esc"):
+            _erase_select_block(drawn)
+            raise EOFError
+        if key == "enter":
+            choice, _matches = _resolve_select(
+                typed, choices, default, allow_empty
+            )
+            if choice is not None:
+                _erase_select_block(drawn)
+                sys.stdout.write(f"{prompt_text}: {choice}\n")
+                sys.stdout.flush()
+                return choice
+            sys.stdout.write("\a")
+            sys.stdout.flush()
+            continue
+        if key in ("\x7f", "\x08"):
+            typed = typed[:-1]
+            continue
+        if len(key) == 1 and key.isprintable():
+            typed += key
+
+
 def _prompt_choice(
     prompt_text: str, choices: List[str], default: Optional[str] = None
 ) -> str:
     """Prompt the user to pick from a list of valid choices.
 
-    Re-prompts until the user enters a valid value.  When ``default`` is
-    supplied, pressing Enter without typing accepts it.
+    Accepts the shortest unique prefix of a choice (for example ``l`` for
+    ``low`` when no other choice starts with ``l``).  Re-prompts until the
+    entry identifies a single valid value.  When ``default`` is supplied,
+    pressing Enter without typing accepts it.
 
     Args:
         prompt_text: The label shown before the options.
@@ -1221,20 +1471,7 @@ def _prompt_choice(
     Returns:
         The validated user choice.
     """
-    choices_str = ", ".join(choices)
-    default_value = default.lower() if default else None
-    hint = (
-        f" (Enter keeps {default_value})"
-        if default_value in choices
-        else ""
-    )
-    while True:
-        value = input(f"{prompt_text} [{choices_str}]{hint}: ").strip().lower()
-        if not value and default_value in choices:
-            return default_value
-        if value in choices:
-            return value
-        print(f"  Invalid choice. Please enter one of: {choices_str}")
+    return _prompt_select(prompt_text, choices, default=default)
 
 
 def _prompt_text(prompt_text: str) -> str:
@@ -1282,6 +1519,39 @@ def _prompt_multiline(prompt_text: str) -> str:
         lines.append(line)
 
     return "\n".join(lines).strip("\n") or "(no description)"
+
+
+def _prompt_optional_multiline(prompt_text: str) -> Optional[str]:
+    """Prompt for a replacement multi-line body.
+
+    The user finishes by entering a line containing only a period.  Entering
+    that line immediately (with no body lines) keeps the existing value.
+
+    Args:
+        prompt_text: The label displayed before the input block.
+
+    Returns:
+        The entered text, or ``None`` when the user chose to keep the
+        current description.
+    """
+    print(
+        f"{prompt_text} (finish with a line containing only '.', "
+        "or enter '.' alone to keep current):"
+    )
+    lines: List[str] = []
+    while True:
+        try:
+            line = input("  | ")
+        except EOFError:
+            if lines:
+                break
+            raise
+        if line.strip() == ".":
+            break
+        lines.append(line)
+
+    text = "\n".join(lines).strip("\n")
+    return text if text.strip() else None
 
 
 def _format_datetime(iso_string: str) -> str:
@@ -1822,11 +2092,14 @@ def cmd_view(args: argparse.Namespace) -> None:
 
 
 def cmd_update(args: argparse.Namespace) -> None:
-    """Update a ticket's status, priority, or category.
+    """Update a ticket's status, priority, category, or description.
 
     Presents the current values and prompts the user to enter new ones.
     Pressing Enter without typing keeps the existing value.  The
-    ``updated_at`` timestamp is refreshed on any change.
+    description opens in your editor pre-populated with the current text;
+    without an editor, enter a line containing only ``.`` to finish (or
+    enter it immediately to keep the current text).  The ``updated_at``
+    timestamp is refreshed on any change.
 
     Args:
         args: Parsed CLI arguments (contains ``id`` and ``file``).
@@ -1855,49 +2128,53 @@ def cmd_update(args: argparse.Namespace) -> None:
     changed = False
 
     # --- Status ---
-    status_choices = [s.value for s in Status]
-    new_status = input(
-        f"New status [{', '.join(status_choices)}] "
-        f"(current: {target.status.value}): "
-    ).strip().lower()
-    if new_status:
-        if new_status not in status_choices:
-            print(f"  Invalid status. Keeping '{target.status.value}'.")
-        elif new_status != target.status.value:
-            old = target.status.value
-            target.status = Status(new_status)
-            target.log_event("status_changed", old_value=old, new_value=new_status)
-            changed = True
+    new_status = _prompt_select(
+        "New status",
+        [s.value for s in Status],
+        default=target.status.value,
+    )
+    if new_status != target.status.value:
+        old = target.status.value
+        target.status = Status(new_status)
+        target.log_event("status_changed", old_value=old, new_value=new_status)
+        changed = True
 
     # --- Priority ---
-    priority_choices = [p.value for p in Priority]
-    new_priority = input(
-        f"New priority [{', '.join(priority_choices)}] "
-        f"(current: {target.priority.value}): "
-    ).strip().lower()
-    if new_priority:
-        if new_priority not in priority_choices:
-            print(f"  Invalid priority. Keeping '{target.priority.value}'.")
-        elif new_priority != target.priority.value:
-            old = target.priority.value
-            target.priority = Priority(new_priority)
-            target.log_event("priority_changed", old_value=old, new_value=new_priority)
-            changed = True
+    new_priority = _prompt_select(
+        "New priority",
+        [p.value for p in Priority],
+        default=target.priority.value,
+    )
+    if new_priority != target.priority.value:
+        old = target.priority.value
+        target.priority = Priority(new_priority)
+        target.log_event("priority_changed", old_value=old, new_value=new_priority)
+        changed = True
 
     # --- Category ---
-    category_choices = [c.value for c in Category]
-    new_category = input(
-        f"New category [{', '.join(category_choices)}] "
-        f"(current: {target.category.value}): "
-    ).strip().lower()
-    if new_category:
-        if new_category not in category_choices:
-            print(f"  Invalid category. Keeping '{target.category.value}'.")
-        elif new_category != target.category.value:
-            old = target.category.value
-            target.category = Category(new_category)
-            target.log_event("category_changed", old_value=old, new_value=new_category)
-            changed = True
+    new_category = _prompt_select(
+        "New category",
+        [c.value for c in Category],
+        default=target.category.value,
+    )
+    if new_category != target.category.value:
+        old = target.category.value
+        target.category = Category(new_category)
+        target.log_event("category_changed", old_value=old, new_value=new_category)
+        changed = True
+
+    # --- Description ---
+    try:
+        new_description = _prompt_description_update(
+            target.description, "New description"
+        )
+    except EOFError:
+        new_description = None
+    if new_description is not None and new_description != target.description:
+        old = target.description
+        target.description = new_description
+        target.log_event("description_changed", old_value=old, new_value=new_description)
+        changed = True
 
     if changed:
         target.updated_at = _now_iso()
@@ -3200,6 +3477,82 @@ def _tui_open_in_editor(path: Path) -> bool:
     return True
 
 
+def _edit_text_with_editor(initial: str) -> Tuple[bool, Optional[str]]:
+    """Open *initial* in the user's editor and return the edited text.
+
+    The editor is seeded with the existing text so small edits (fixing a
+    typo, continuing a sentence) can be made in place.
+
+    Args:
+        initial: The text used to pre-populate the editor.
+
+    Returns:
+        A ``(launched, text)`` pair.  ``launched`` is ``False`` when no
+        editor could be started.  ``text`` is ``None`` when the text was
+        left unchanged or emptied, otherwise it is the edited text.
+    """
+    command = _tui_editor_command()
+    if not command:
+        return False, None
+
+    fd, temp_name = tempfile.mkstemp(suffix=".md", prefix="helpdesk-desc-")
+    path = Path(temp_name)
+    os.close(fd)
+    try:
+        path.write_text(initial, encoding="utf-8")
+        try:
+            subprocess.call(command + [str(path)])
+        except OSError:
+            return False, None
+
+        edited = path.read_text(encoding="utf-8").strip("\n")
+        if not edited.strip() or edited == initial:
+            return True, None
+        return True, edited
+    finally:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _prompt_description_update(
+    current: str, prompt_text: str = "New description"
+) -> Optional[str]:
+    """Prompt for an edited description, pre-populated with *current*.
+
+    When an editor is available and the session is attached to a terminal,
+    the existing description is opened for in-place editing.  Otherwise the
+    line-oriented prompt is used.
+
+    Args:
+        current: The ticket's current description.
+        prompt_text: Label used for the prompt and the editor notice.
+
+    Returns:
+        The replacement text, or ``None`` to keep the current description.
+
+    Raises:
+        EOFError: If the fallback prompt reaches end-of-file before input.
+    """
+    if sys.stdin.isatty():
+        command = _tui_editor_command()
+        if command:
+            print(
+                f"{prompt_text}: opening {command[0]} with the current text "
+                "(save and quit to apply; leave it unchanged to keep it)."
+            )
+            launched, edited = _edit_text_with_editor(current)
+            if launched:
+                return edited
+
+    print(
+        f"  Current description: "
+        f"{_truncate(current.replace(chr(10), ' '), 60)}"
+    )
+    return _prompt_optional_multiline(prompt_text)
+
+
 def _tui_project_document(
     project: Project,
     width: int,
@@ -3266,7 +3619,7 @@ def _tui_project_document(
 def _tui_update_project_ticket(
     project_store: ProjectStore, project_slug: str, ticket: ProjectTicket
 ) -> str:
-    """Prompt for status/priority changes to a project ticket."""
+    """Prompt for status/priority/category/description changes to a project ticket."""
     print()
     print(f"  Updating: {color.bold(ticket.title)}")
     print(
@@ -3277,33 +3630,38 @@ def _tui_update_project_ticket(
 
     changed = False
     try:
-        status = input(
-            f"  New status [{', '.join(s.value for s in Status)}]: "
-        ).strip().lower()
-        if status and status in [s.value for s in Status] and status != ticket.status:
+        status = _prompt_select(
+            "  New status",
+            [s.value for s in Status],
+            default=ticket.status,
+        )
+        if status != ticket.status:
             ticket.status = status
             changed = True
 
-        priority = input(
-            f"  New priority [{', '.join(p.value for p in Priority)}]: "
-        ).strip().lower()
-        if (
-            priority
-            and priority in [p.value for p in Priority]
-            and priority != ticket.priority
-        ):
+        priority = _prompt_select(
+            "  New priority",
+            [p.value for p in Priority],
+            default=ticket.priority,
+        )
+        if priority != ticket.priority:
             ticket.priority = priority
             changed = True
 
-        category = input(
-            f"  New category [{', '.join(c.value for c in Category)}]: "
-        ).strip().lower()
-        if (
-            category
-            and category in [c.value for c in Category]
-            and category != ticket.category
-        ):
+        category = _prompt_select(
+            "  New category",
+            [c.value for c in Category],
+            default=ticket.category,
+        )
+        if category != ticket.category:
             ticket.category = category
+            changed = True
+
+        description = _prompt_description_update(
+            ticket.description, "  New description"
+        )
+        if description is not None and description != ticket.description:
+            ticket.description = description
             changed = True
     except EOFError:
         return color.yellow("Update cancelled.")
@@ -3669,15 +4027,18 @@ def _tui_update(store: TicketStore) -> str:
         A status message string for the main screen.
     """
     print()
+    tickets = store.load()
+    if not tickets:
+        return color.yellow("No tickets found. Create one with T first.")
     try:
-        ticket_id = input("  Enter ticket ID to update: ").strip()
+        ticket_id = _prompt_select(
+            "  Ticket ID to update",
+            [t.id for t in tickets],
+            annotations={t.id: t.title for t in tickets},
+        )
     except EOFError:
         return ""
 
-    if not ticket_id:
-        return color.yellow("No ID entered.")
-
-    tickets = store.load()
     target: Optional[Ticket] = None
     for t in tickets:
         if t.id == ticket_id:
@@ -3694,25 +4055,46 @@ def _tui_update(store: TicketStore) -> str:
     changed = False
 
     try:
-        new_status = input(f"  New status [{', '.join(s.value for s in Status)}]: ").strip().lower()
-        if new_status and new_status in [s.value for s in Status] and new_status != target.status.value:
+        new_status = _prompt_select(
+            "  New status",
+            [s.value for s in Status],
+            default=target.status.value,
+        )
+        if new_status != target.status.value:
             old = target.status.value
             target.status = Status(new_status)
             target.log_event("status_changed", old_value=old, new_value=new_status)
             changed = True
 
-        new_priority = input(f"  New priority [{', '.join(p.value for p in Priority)}]: ").strip().lower()
-        if new_priority and new_priority in [p.value for p in Priority] and new_priority != target.priority.value:
+        new_priority = _prompt_select(
+            "  New priority",
+            [p.value for p in Priority],
+            default=target.priority.value,
+        )
+        if new_priority != target.priority.value:
             old = target.priority.value
             target.priority = Priority(new_priority)
             target.log_event("priority_changed", old_value=old, new_value=new_priority)
             changed = True
 
-        new_category = input(f"  New category [{', '.join(c.value for c in Category)}]: ").strip().lower()
-        if new_category and new_category in [c.value for c in Category] and new_category != target.category.value:
+        new_category = _prompt_select(
+            "  New category",
+            [c.value for c in Category],
+            default=target.category.value,
+        )
+        if new_category != target.category.value:
             old = target.category.value
             target.category = Category(new_category)
             target.log_event("category_changed", old_value=old, new_value=new_category)
+            changed = True
+
+        new_description = _prompt_description_update(
+            target.description, "  New description"
+        )
+        if new_description is not None and new_description != target.description:
+            old = target.description
+            target.description = new_description
+            target.log_event("description_changed", old_value=old, new_value=new_description)
             changed = True
     except EOFError:
         return color.yellow("Update cancelled.")
@@ -3734,13 +4116,17 @@ def _tui_view(store: TicketStore) -> str:
         A status message string for the main screen.
     """
     print()
+    tickets = store.load()
+    if not tickets:
+        return color.yellow("No tickets found. Create one with T first.")
     try:
-        ticket_id = input("  Enter ticket ID to view: ").strip()
+        ticket_id = _prompt_select(
+            "  Ticket ID to view",
+            [t.id for t in tickets],
+            annotations={t.id: t.title for t in tickets},
+        )
     except EOFError:
         return ""
-
-    if not ticket_id:
-        return color.yellow("No ID entered.")
 
     ticket = store.find_by_id(ticket_id)
     if ticket is None:
@@ -3795,9 +4181,15 @@ def _tui_search(store: TicketStore) -> str:
 
     try:
         kw = input("  Keyword (title/description): ").strip()
-        cat = input(f"  Category [{', '.join(c.value for c in Category)}]: ").strip().lower()
-        pri = input(f"  Priority [{', '.join(p.value for p in Priority)}]: ").strip().lower()
-        stat = input(f"  Status [{', '.join(s.value for s in Status)}]: ").strip().lower()
+        cat = _prompt_select(
+            "  Category", [c.value for c in Category], allow_empty=True
+        )
+        pri = _prompt_select(
+            "  Priority", [p.value for p in Priority], allow_empty=True
+        )
+        stat = _prompt_select(
+            "  Status", [s.value for s in Status], allow_empty=True
+        )
     except EOFError:
         return ""
 
@@ -3858,15 +4250,18 @@ def _tui_delete(store: TicketStore) -> str:
         A status message string for the main screen.
     """
     print()
+    tickets = store.load()
+    if not tickets:
+        return color.yellow("No tickets found.")
     try:
-        ticket_id = input("  Enter ticket ID to delete: ").strip()
+        ticket_id = _prompt_select(
+            "  Ticket ID to delete",
+            [t.id for t in tickets],
+            annotations={t.id: t.title for t in tickets},
+        )
     except EOFError:
         return ""
 
-    if not ticket_id:
-        return color.yellow("No ID entered.")
-
-    tickets = store.load()
     target: Optional[Ticket] = None
     target_index: int = -1
     for i, t in enumerate(tickets):
@@ -4382,7 +4777,7 @@ def build_parser() -> argparse.ArgumentParser:
     # update
     sp_update = subparsers.add_parser(
         "update",
-        help="Update a ticket's status, priority, or category.",
+        help="Update a ticket's status, priority, category, or description.",
     )
     sp_update.add_argument("id", help="The ticket ID to update.")
     sp_update.set_defaults(func=cmd_update)

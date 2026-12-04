@@ -62,6 +62,13 @@ I work as a campus support intern where I use ticketing systems every day to log
 
 All of the terminal output is color-coded. Critical and overdue items show up in red, warnings in yellow, resolved tickets in green. If your terminal doesn't support colors or you're piping output to a file, use the `--no-color` flag.
 
+**Choosing from a list** only requires the shortest unique prefix. For
+example, when choosing a priority from `low, medium, high, critical`, type `c`
+for critical. Ticket IDs and other lists narrow the same way: `2` selects
+`2aaa4b66`, while the `ab…` IDs need `ab2` or `ab4` to disambiguate. As you
+type, the matching items are redrawn with the typed prefix highlighted (when
+color is enabled); press Enter to accept. Typing the full value always works.
+
 ## Projects (directory-based tickets)
 
 The original application keeps every ticket in one `tickets.json` file. The
@@ -144,13 +151,19 @@ ticket header; press Enter to open that ticket's original file in `$VISUAL` or
 | `Enter` / `E` | Edit the selected ticket file in your editor |
 | `N` | Create a new ticket, inheriting the project's category/priority |
 | `C` | Create a new ticket and choose category/priority (Enter keeps inherited) |
-| `U` | Update the selected ticket's status, priority, or category |
+| `U` | Update the selected ticket's status, priority, category, or description |
 | `PgUp` / `PgDn` | Scroll the collated document |
 | `Q` / `Esc` | Return to the project list/search |
 
 The project menu is shown at the end of the collated document. In interactive
 mode, `C` creates a new project, `P` opens project search, and `T` creates a
 ticket in the legacy JSON store.
+
+When `U` edits a description, your editor opens pre-populated with the current
+text, so you can fix a typo or continue a sentence in place. Save and quit to
+apply the change; leaving the text unchanged keeps the original. When no
+editor is available (or input is piped), the line-oriented prompt is used
+instead.
 
 ### Project commands
 
@@ -342,7 +355,7 @@ $ python helpdesk.py interactive
 | `create` | Make a new ticket (add `--template name` to use a template) |
 | `list` | Show all tickets in a table |
 | `view <id>` | See full details and history for one ticket |
-| `update <id>` | Change a ticket's status, priority, or category |
+| `update <id>` | Change a ticket's status, priority, category, or description |
 | `delete <id>` | Remove a ticket (asks for confirmation) |
 | `search` | Find tickets by category, priority, status, or keyword |
 | `report` | Generate a summary with stats and save a markdown file |
