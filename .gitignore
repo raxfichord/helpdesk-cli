@@ -27,6 +27,7 @@ Thumbs.db
 
 # Project data
 tickets.json
+/projects/
 *.csv
 report_*.md
 recurring.json

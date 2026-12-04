@@ -14,7 +14,7 @@
 
 _helpdesk_completion_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
 
-_helpdesk_commands="create templates list view update search report sla export recurring notifications interactive dashboard delete"
+_helpdesk_commands="create templates list view update search report sla export recurring notifications project interactive dashboard delete"
 
 # Run a Python interpreter without assuming a specific executable name.
 _helpdesk_python() {
@@ -114,10 +114,10 @@ _helpdesk_command() {
             continue
         fi
         case $word in
-            --file)
+            --file | --projects)
                 skip_value=1
                 ;;
-            --file=* | --no-color | -h | --help)
+            --file=* | --projects=* | --no-color | -h | --help)
                 ;;
             -*)
                 ;;
@@ -148,6 +148,70 @@ _helpdesk_ticket_file() {
         esac
     done
     printf '%s\n' "$file"
+}
+
+# Find the --projects value in effect, defaulting to ./projects.
+_helpdesk_projects_dir() {
+    local i word
+    local dir="projects"
+    for ((i = 1; i < COMP_CWORD; i++)); do
+        word=${COMP_WORDS[i]}
+        case $word in
+            --projects)
+                if ((i + 1 < COMP_CWORD)); then
+                    dir=${COMP_WORDS[i + 1]}
+                fi
+                ;;
+            --projects=*)
+                dir=${word#--projects=}
+                ;;
+        esac
+    done
+    printf '%s\n' "$dir"
+}
+
+# Print the names of project subdirectories.
+_helpdesk_project_slugs() {
+    local dir path
+    dir=$(_helpdesk_projects_dir)
+    [[ -d $dir ]] || return 0
+    for path in "$dir"/*/; do
+        [[ -d $path ]] || continue
+        basename "$path"
+    done
+}
+
+# Print the project action (list/create/view/search/add) if present.
+_helpdesk_project_action() {
+    local i word
+    local seen_project=0
+    local skip_value=0
+    for ((i = 1; i < COMP_CWORD; i++)); do
+        word=${COMP_WORDS[i]}
+        if ((skip_value)); then
+            skip_value=0
+            continue
+        fi
+        case $word in
+            --file | --projects)
+                skip_value=1
+                continue
+                ;;
+        esac
+        if ((seen_project)); then
+            case $word in
+                -*)
+                    ;;
+                *)
+                    printf '%s\n' "$word"
+                    return 0
+                    ;;
+            esac
+        elif [[ $word == project ]]; then
+            seen_project=1
+        fi
+    done
+    return 0
 }
 
 # Complete filesystem paths, optionally prefixing each result (--file=...).
@@ -218,6 +282,9 @@ _helpdesk_options_for() {
         recurring)
             printf '%s\n' "--add --list --pause --resume --delete --run -h --help"
             ;;
+        project)
+            printf '%s\n' "list create view search add -h --help"
+            ;;
         dashboard)
             printf '%s\n' "--port -h --help"
             ;;
@@ -241,7 +308,7 @@ _helpdesk() {
         inline_opt=${cur%%=*}
         cur=${cur#*=}
         case $inline_opt in
-            --file | --output)
+            --file | --projects | --output)
                 _helpdesk_complete_files "$cur" "$inline_opt="
                 return
                 ;;
@@ -277,7 +344,7 @@ _helpdesk() {
 
     # Values for options that consume the next word.
     case $prev in
-        --file)
+        --file | --projects)
             _helpdesk_complete_files "$cur"
             return
             ;;
@@ -321,12 +388,51 @@ _helpdesk() {
     # Before the subcommand: complete global options or command names.
     if [[ -z $cmd ]]; then
         if [[ $cur == -* ]]; then
-            _helpdesk_complete_words "$cur" "" --file --no-color -h --help
+            _helpdesk_complete_words "$cur" "" --file --projects --no-color -h --help
         else
             # shellcheck disable=SC2086
             _helpdesk_complete_words "$cur" "" $_helpdesk_commands
         fi
         return
+    fi
+
+    # Project subcommands and slugs.
+    if [[ $cmd == project ]]; then
+        local paction
+        paction=$(_helpdesk_project_action)
+        if [[ -z $paction || " list create view search add " != *" $paction "* ]]; then
+            if [[ $cur == -* ]]; then
+                _helpdesk_complete_words "$cur" "" -h --help
+            else
+                _helpdesk_complete_words "$cur" "" list create view search add
+            fi
+            return
+        fi
+
+        case $paction in
+            view)
+                if [[ $cur == -* ]]; then
+                    _helpdesk_complete_words "$cur" "" -h --help
+                else
+                    _helpdesk_complete_from "$cur" "" _helpdesk_project_slugs
+                fi
+                return
+                ;;
+            add)
+                if [[ $cur == -* ]]; then
+                    _helpdesk_complete_words "$cur" "" --category --priority -h --help
+                else
+                    _helpdesk_complete_from "$cur" "" _helpdesk_project_slugs
+                fi
+                return
+                ;;
+            list | create | search)
+                if [[ $cur == -* ]]; then
+                    _helpdesk_complete_words "$cur" "" -h --help
+                fi
+                return
+                ;;
+        esac
     fi
 
     # Option names for the selected subcommand.

@@ -1,0 +1,57 @@
+
+
+I would like to start with the first item on the README roadmap: per-project
+directories and I will elaborate on how I would like that to work. 
+
+# Project-store
+
+A 'projects' directory should be used to store all project subdirectories. For
+the rest of this document the phrase 'project-store' will be used to refer to
+this directory.
+
+There are components that are related to this roadmap item which will be 
+described herein.
+
+
+
+## Project Subdirectories to contain project files
+
+When a new ticket, aka project,  is created, the user should be prompted for a
+brief description of the project. The response to this should be use to create
+a logical project directory name that is distinctly unique and no longer than
+approximately 30 characters. The name should have a logical meaning pertaining to the project
+description. It should not contain any whitespace but it may contain hyphens
+and underscores to act as word separators. A field for editing the project
+directory name should be displayed with the value contained for editing by the user
+if they opt. Again, any modifications to the name should be checked for distinctness and for 
+uniqueness among the projects in the  
+
+## Searching Projects
+
+A TUI component should be added that will allow the user to search across all
+project subdirs to locate projects which contain a regular expression in one of
+the files, displaying in the TUI a list of selectable matches. 
+
+The list of matches should include the project directory name and the filenames of each of the files
+that match the search expression. A one or two line portion of the ticket should be displayed
+below to provide the context of the search term that matched in the project.
+
+The match list items should be selectable to open that particular project in
+the Project Viewer component.
+
+
+## Component: the project viewer
+
+The project viewer is used to display all of the tickets associated with a project
+collated with spacing and a header for each ticket to distinguish it from
+the previous ticket. 
+
+The header of each ticket should be selectable with the arrow keys and if a
+header is selected and the enter key is pressed, the TUI should open the
+original file for editing in the user's preferred editor.
+
+At the end of the collated tickets the TUI menu should be displayed
+allowing the user to create a new ticket and perform other functions
+that are defined in this app's common TUI.
+
+

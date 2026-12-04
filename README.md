@@ -9,9 +9,6 @@ has features I can use from the terminals in which I live my life. Additional
 features that I would like to add (and I will update this list, removing them
 as I implement them), are:
 
-    * I would like a separate directory for each project and within that
-      directory a collection of files that make up the opening ticket and a
-      ticket for each subsequent update.
     * Changing the Description field to be full document instead of a line.
       (Hence the usefulness of a directory.)
     * Adding note text for each update. (you probably already figured this
@@ -61,9 +58,118 @@ I work as a campus support intern where I use ticketing systems every day to log
 
 **Web dashboard** gives you a browser-based view of everything. Run `python helpdesk.py dashboard` and open localhost:8080. You'll see summary stats at the top, a filterable ticket table, and a bar chart showing tickets by category. It refreshes every 30 seconds.
 
-**Interactive mode** turns your terminal into a live dashboard. It shows your ticket stats and a table of recent tickets, and you navigate with single-key commands: C to create, U to update, S to search, R to run a report, Q to quit.
+**Interactive mode** turns your terminal into a live dashboard. It shows your ticket stats and a table of recent tickets, and you navigate with single-key commands: C to create a project, P to search projects, T to create a legacy ticket, U to update, S to search, R to run a report, Q to quit.
 
 All of the terminal output is color-coded. Critical and overdue items show up in red, warnings in yellow, resolved tickets in green. If your terminal doesn't support colors or you're piping output to a file, use the `--no-color` flag.
+
+## Projects (directory-based tickets)
+
+The original application keeps every ticket in one `tickets.json` file. The
+project store is an additive, file-oriented alternative for long-running work.
+Each project is a directory below `projects/`, and each ticket or update is a
+separate, human-editable Markdown file.
+
+```
+projects/
+  network-outage-building-a/
+    20261203T084500Z-a1b2c3d4.md    # opening ticket
+    20261204T131500Z-e5f6a7b8.md    # later update
+  printer-jam-3rd-floor/
+    20261203T101000Z-c9d0e1f2.md
+```
+
+Every ticket file has a small metadata header followed by the full description:
+
+```
+# Network outage in building A
+
+ID: a1b2c3d4
+Category: network
+Priority: critical
+Status: open
+Assigned: Network Admin
+Created: 2026-12-03T08:45:00+00:00
+Updated: 2026-12-03T08:45:00+00:00
+
+---
+
+Building A switch is down.
+Users cannot reach the VPN.
+```
+
+Creating a project prompts for a brief project description, derives a unique
+directory name from it (maximum ~30 characters, no whitespace), and shows that
+name for editing before anything is written. Edited names are validated for
+legal characters, length, and uniqueness. The opening ticket is then written as
+the first Markdown file in the new directory. Descriptions can span multiple
+lines; finish the input with a line containing only `.`.
+
+### Adding tickets to an existing project
+
+New tickets inherit the category and priority of the project's opening ticket,
+so a routine update only asks for a title and description. The inherited values
+are printed after the description instead of prompting:
+
+```
+=== New Ticket in network-outage-building-a ===
+
+  Ticket title: Replaced the uplink cable
+  Ticket description (finish with a line containing only '.'):
+  | Cable between switches 3 and 4 was faulty.
+  | .
+  Category: network (inherited from project)
+  Priority: critical (inherited from project)
+```
+
+To use different values, either pass `--category` / `--priority` on the command
+line, press `C` in the TUI project viewer for a custom ticket (Enter keeps the
+inherited value), or change them after creation with `U`.
+
+### Project search and viewer in the TUI
+
+Press `P` in interactive mode to search. Enter a Python regular expression
+(blank lists all projects) and the TUI searches every file in every project.
+Each result shows the project directory and filename, plus up to two matching
+lines for context. Select a result with the arrow keys and press Enter to open
+that project.
+
+The project viewer collates every ticket in the project in creation order, with
+spacing and a visible header for each ticket. Use the arrow keys to select a
+ticket header; press Enter to open that ticket's original file in `$VISUAL` or
+`$EDITOR` (falling back to `nano`, `vim`, or `vi`). The viewer also supports:
+
+| Key | Action |
+|-----|--------|
+| `↑` / `↓` | Select the previous/next ticket header |
+| `Enter` / `E` | Edit the selected ticket file in your editor |
+| `N` | Create a new ticket, inheriting the project's category/priority |
+| `C` | Create a new ticket and choose category/priority (Enter keeps inherited) |
+| `U` | Update the selected ticket's status, priority, or category |
+| `PgUp` / `PgDn` | Scroll the collated document |
+| `Q` / `Esc` | Return to the project list/search |
+
+The project menu is shown at the end of the collated document. In interactive
+mode, `C` creates a new project, `P` opens project search, and `T` creates a
+ticket in the legacy JSON store.
+
+### Project commands
+
+Projects are also available without the TUI:
+
+```bash
+python helpdesk.py project                 # list projects
+python helpdesk.py project create          # create a project + opening ticket
+python helpdesk.py project view <slug>     # print a collated project history
+python helpdesk.py project search <regex>  # search every project file
+python helpdesk.py project add <slug>      # add an update ticket to a project
+python helpdesk.py project add <slug> --category software --priority high
+```
+
+`project add` inherits category and priority from the opening ticket; use
+`--category` and/or `--priority` to override either value.
+
+Use `--projects DIR` before any command to point at a different projects
+directory (default: `./projects`).
 
 ## Getting Started
 
@@ -180,6 +286,33 @@ $ python helpdesk.py recurring --run     # creates any tickets that are due
 $ python helpdesk.py recurring           # shows all recurring definitions
 ```
 
+Create a directory-based project:
+
+```
+$ python helpdesk.py project create
+  Brief project description: Network outage in building A
+  Project directory [network-outage-in-building-a]:
+  Ticket title [Network outage in building A]:
+  Ticket description (finish with a line containing only '.'):
+  | Building A switch is down.
+  | Users cannot reach the VPN.
+  | .
+  Category [hardware, software, network, av-equipment, account, other]: network
+  Priority [low, medium, high, critical]: critical
+
+Project created successfully.
+  Directory: projects/network-outage-in-building-a
+  Tickets:   1
+```
+
+Add an update, then review the whole project:
+
+```
+$ python helpdesk.py project add network-outage-in-building-a
+$ python helpdesk.py project view network-outage-in-building-a
+$ python helpdesk.py project search 'vpn|switch'
+```
+
 Launch the web dashboard:
 
 ```
@@ -209,10 +342,11 @@ $ python helpdesk.py interactive
 | `templates` | List available templates (add `--add` to make a new one) |
 | `recurring` | Manage scheduled tickets (`--add`, `--run`, `--pause`, `--resume`, `--delete`) |
 | `notifications` | List generated email notification files |
+| `project` | Manage directory-based projects (`list`, `create`, `view`, `search`, `add`) |
 | `dashboard` | Open a web dashboard in your browser |
 | `interactive` | Launch full-screen terminal mode |
 
-Add `--no-color` before any command to disable colored output. Add `--file path.json` to use a different data file.
+Add `--no-color` before any command to disable colored output. Add `--file path.json` to use a different ticket data file. Add `--projects DIR` to use a different project store.
 
 ## How It Works
 
@@ -223,6 +357,11 @@ I chose JSON over SQLite because you can open the file and actually read your da
 The trade-off is that this approach reads and writes the whole file on every operation. For a personal tool or a small team handling hundreds of tickets, that's totally fine. If you needed thousands of concurrent users, you'd swap in SQLite (which is also in the standard library, so it would still require zero external packages).
 
 Templates and assignment rules are stored in their own JSON files (`templates.json` and `assignment_rules.json`). You can edit these by hand or use the built-in commands.
+
+Projects are stored separately as directories of Markdown files below
+`projects/`. That store is independent of `tickets.json`, so the existing
+list/report/SLA commands continue to operate on the JSON ticket file while the
+project commands and TUI operate on the project directories.
 
 The web dashboard works by starting a tiny HTTP server using Python's built-in `http.server` module. It generates the entire HTML page on the fly from your ticket data. No frontend framework, no npm, no build step.
 
@@ -236,9 +375,30 @@ helpdesk-cli/
   templates.json         # predefined ticket templates
   assignment_rules.json  # which team gets which category
   tickets.json           # your ticket data (created when you make your first ticket)
+  projects/              # directory-based projects (created when you make one)
   recurring.json         # recurring ticket schedules (created when you add one)
   notifications/         # generated .eml files (created automatically)
   report_*.md            # generated reports
+```
+
+## How Projects Are Stored
+
+A project is just a directory below `projects/`. Every `.md` file in that
+directory is treated as one ticket or update. Files are sorted by their
+`Created` metadata, so the opening ticket appears first and later updates
+follow in chronological order.
+
+Because the files are ordinary Markdown, you can edit them in any editor, grep
+them, commit them to version control, or share a single project directory. The
+TUI's project viewer uses `$VISUAL` or `$EDITOR` to open the selected file; if
+neither is set it tries `nano`, `vim`, then `vi`.
+
+## Tests
+
+The project store and TUI helper logic have standard-library tests:
+
+```bash
+python -m unittest discover -s tests
 ```
 
 ## Ticket Fields
@@ -276,7 +436,7 @@ Building a kanban board view in the web dashboard would give you a drag-and-drop
 
 Python 3.9+ standard library only. No external packages.
 
-The specific modules used: `argparse` for the CLI, `dataclasses` for the data model, `json` for storage, `csv` for exports, `http.server` for the web dashboard, `email.mime` for notifications, `uuid` for ticket IDs, `datetime` for timestamps and SLA math, and ANSI escape codes for terminal colors.
+The specific modules used: `argparse` for the CLI, `dataclasses` for the data model, `json` for storage, `csv` for exports, `http.server` for the web dashboard, `email.mime` for notifications, `uuid` for ticket IDs, `datetime` for timestamps and SLA math, `re` for project search, `pathlib` for project directories, `subprocess`/`shlex` for launching your editor, `termios`/`tty` for TUI key handling, and ANSI escape codes for terminal colors.
 
 ## License
 
