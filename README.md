@@ -178,12 +178,21 @@ You need Python 3.9 or newer. That's it.
 ```bash
 git clone https://github.com/fadhilmohammed/helpdesk-cli.git
 cd helpdesk-cli
-python helpdesk.py --help
+python helpdesk.py
 ```
+
+Running with no arguments launches the interactive terminal UI. Use
+`python helpdesk.py --help` to see the full command list without starting it.
 
 No pip install, no virtual environment, no setup script.
 
 ## Quick Examples
+
+Launch the interactive UI:
+
+```
+$ python helpdesk.py
+```
 
 Create a ticket:
 

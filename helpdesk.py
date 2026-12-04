@@ -4605,8 +4605,10 @@ def main() -> None:
         color.enabled = False
 
     if args.command is None:
-        parser.print_help()
-        raise SystemExit(0)
+        # With no subcommand, drop straight into the interactive UI instead of
+        # printing usage.  ``--help`` still exits with the usage statement
+        # because argparse handles it before this point.
+        args.func = cmd_interactive
 
     args.func(args)
 
