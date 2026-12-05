@@ -1973,6 +1973,7 @@ def _prompt_project_ticket(
     default_priority: Optional[str] = None,
     choose_category_priority: bool = True,
     inherit_note: bool = True,
+    initial_description: Optional[str] = None,
 ) -> ProjectTicket:
     """Prompt for the fields of a new ticket inside a project.
 
@@ -1986,6 +1987,9 @@ def _prompt_project_ticket(
         inherit_note: When ``True``, label silently applied defaults as
             inherited from the project.  Set ``False`` when the caller
             supplied explicit overrides.
+        initial_description: When supplied, the description is captured as
+            a new document seeded with this text.  On a terminal this opens
+            the user's editor; otherwise the line-oriented prompt is used.
 
     Returns:
         An unsaved ProjectTicket.
@@ -1997,7 +2001,10 @@ def _prompt_project_ticket(
             break
         print("  This field cannot be empty.")
 
-    description = _prompt_multiline("  Ticket description")
+    if initial_description is None:
+        description = _prompt_multiline("  Ticket description")
+    else:
+        description = _prompt_new_description(initial_description)
 
     categories = [c.value for c in Category]
     priorities = [p.value for p in Priority]
@@ -2050,7 +2057,10 @@ def _create_project_interactive(project_store: ProjectStore) -> Optional[Project
         description = _prompt_text("  Brief project description")
         slug = _prompt_project_slug(project_store, description)
         print(f"\n  Creating project directory: {slug}\n")
-        ticket = _prompt_project_ticket(description_hint=description)
+        ticket = _prompt_project_ticket(
+            description_hint=description,
+            initial_description=description,
+        )
     except EOFError:
         return None
 
@@ -3702,6 +3712,39 @@ def _edit_text_with_editor(initial: str) -> Tuple[bool, Optional[str]]:
             path.unlink()
         except OSError:
             pass
+
+
+def _prompt_new_description(
+    initial: str, prompt_text: str = "  Ticket description"
+) -> str:
+    """Prompt for a new document body seeded with *initial* text.
+
+    When an editor is available and the session is attached to a terminal,
+    *initial* is opened for editing.  Saving it unchanged (or emptying it)
+    keeps *initial*.  Otherwise the line-oriented prompt is used.
+
+    Args:
+        initial: Text used to pre-populate the editor.
+        prompt_text: Label used for the prompt and the editor notice.
+
+    Returns:
+        The edited text, or *initial* when the editor was left unchanged.
+
+    Raises:
+        EOFError: If the fallback prompt reaches end-of-file before input.
+    """
+    if sys.stdin.isatty():
+        command = _tui_editor_command()
+        if command:
+            print(
+                f"{prompt_text}: opening {command[0]} with the brief "
+                "description pre-filled (save and quit to apply)."
+            )
+            launched, edited = _edit_text_with_editor(initial)
+            if launched:
+                return edited if edited is not None else initial
+
+    return _prompt_multiline(prompt_text)
 
 
 def _prompt_description_update(

@@ -403,6 +403,68 @@ class DescriptionUpdateTests(unittest.TestCase):
         with mock.patch.object(hd, "_tui_editor_command", return_value=[]):
             self.assertEqual(hd._edit_text_with_editor("body"), (False, None))
 
+    def test_new_description_editor_starts_from_seed(self) -> None:
+        editor = self._editor_script(
+            "import pathlib, sys;"
+            "p = pathlib.Path(sys.argv[1]);"
+            "assert p.read_text(encoding='utf-8') == 'Brief seed';"
+            "p.write_text('Brief seed\\nExpanded details')"
+        )
+        with mock.patch.object(hd, "_tui_editor_command", return_value=editor):
+            with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+                with redirect_stdout(io.StringIO()):
+                    text = hd._prompt_new_description("Brief seed")
+        self.assertEqual(text, "Brief seed\nExpanded details")
+
+    def test_new_description_keeps_seed_when_editor_unchanged(self) -> None:
+        editor = self._editor_script("import sys; sys.exit(0)")
+        with mock.patch.object(hd, "_tui_editor_command", return_value=editor):
+            with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+                with redirect_stdout(io.StringIO()):
+                    text = hd._prompt_new_description("Brief seed")
+        self.assertEqual(text, "Brief seed")
+
+    def test_new_description_falls_back_without_editor(self) -> None:
+        with mock.patch.object(hd, "_tui_editor_command", return_value=[]):
+            with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+                with mock.patch(
+                    "builtins.input", side_effect=["Full body", "."]
+                ):
+                    with redirect_stdout(io.StringIO()):
+                        text = hd._prompt_new_description("Brief seed")
+        self.assertEqual(text, "Full body")
+
+    def test_new_description_does_not_launch_editor_when_piped(self) -> None:
+        editor = self._editor_script("import sys; sys.exit(0)")
+        with mock.patch.object(hd, "_tui_editor_command", return_value=editor):
+            with mock.patch.object(hd.sys, "stdin", self._stdin(False)):
+                with mock.patch(
+                    "builtins.input", side_effect=["Piped body", "."]
+                ):
+                    with redirect_stdout(io.StringIO()):
+                        text = hd._prompt_new_description("Brief seed")
+        self.assertEqual(text, "Piped body")
+
+    def test_project_ticket_seeds_description_editor(self) -> None:
+        editor = self._editor_script(
+            "import pathlib, sys;"
+            "p = pathlib.Path(sys.argv[1]);"
+            "assert p.read_text(encoding='utf-8') == 'Brief seed';"
+            "p.write_text('Brief seed\\nMore detail')"
+        )
+        with mock.patch.object(hd, "_tui_editor_command", return_value=editor):
+            with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+                with mock.patch.object(
+                    hd, "_prompt_choice", side_effect=["hardware", "medium"]
+                ):
+                    with mock.patch("builtins.input", side_effect=["Title"]):
+                        with redirect_stdout(io.StringIO()):
+                            ticket = hd._prompt_project_ticket(
+                                description_hint="Brief seed",
+                                initial_description="Brief seed",
+                            )
+        self.assertEqual(ticket.description, "Brief seed\nMore detail")
+
     def test_prompt_uses_editor_with_current_text(self) -> None:
         editor = self._editor_script(
             "import pathlib, sys;"

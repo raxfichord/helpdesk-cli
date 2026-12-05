@@ -116,9 +116,15 @@ Users cannot reach the VPN.
 Creating a project prompts for a brief project description, derives a unique
 directory name from it (maximum ~30 characters, no whitespace), and shows that
 name for editing before anything is written. Edited names are validated for
-legal characters, length, and uniqueness. The opening ticket is then written as
-the first Markdown file in the new directory. Descriptions can span multiple
-lines; finish the input with a line containing only `.`.
+legal characters, length, and uniqueness. The opening ticket's description then
+opens in your preferred editor (`$VISUAL`, then `$EDITOR`, falling back to
+`nano`, `vim`, or `vi`), pre-filled with the brief description so you can expand
+it into the full document. Save and quit to continue; leaving the text unchanged
+uses the brief description as written.
+
+Without an editor (or when input is piped), the line-oriented prompt is used
+instead. Descriptions can span multiple lines; finish the input with a line
+containing only `.`.
 
 ### Adding tickets to an existing project
 
@@ -324,10 +330,8 @@ $ python helpdesk.py project create
   Brief project description: Network outage in building A
   Project directory [network-outage-in-building-a]:
   Ticket title [Network outage in building A]:
-  Ticket description (finish with a line containing only '.'):
-  | Building A switch is down.
-  | Users cannot reach the VPN.
-  | .
+  Ticket description: opening nano with the brief description pre-filled
+  (save and quit to continue)
   Category [hardware, software, network, av-equipment, account, other]: network
   Priority [low, medium, high, critical]: critical
 
