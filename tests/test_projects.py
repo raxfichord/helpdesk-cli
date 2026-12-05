@@ -542,6 +542,117 @@ class DescriptionUpdateTests(unittest.TestCase):
             self.assertEqual(reloaded.tickets[0].description, "Old body")
 
 
+class LineEditTests(unittest.TestCase):
+    def test_stdlib_readline_is_loaded_when_available(self) -> None:
+        try:
+            import readline as stdlib_readline
+        except ImportError:
+            self.skipTest("readline module unavailable")
+        self.assertIs(hd.readline, stdlib_readline)
+
+    def _apply(
+        self, text: str, cursor: int, keys: list
+    ) -> tuple:
+        kill_buffer = ""
+        for key in keys:
+            text, cursor, kill_buffer, handled = hd._apply_line_edit(
+                text, cursor, key, kill_buffer
+            )
+            self.assertTrue(handled, key)
+        return text, cursor, kill_buffer
+
+    def test_insert_and_delete_at_cursor(self) -> None:
+        self.assertEqual(self._apply("ac", 1, ["b"])[:2], ("abc", 2))
+        self.assertEqual(self._apply("abc", 1, ["delete"])[:2], ("ac", 1))
+        self.assertEqual(self._apply("abc", 2, ["backspace"])[:2], ("ac", 1))
+        self.assertEqual(self._apply("abc", 0, ["left"])[:2], ("abc", 0))
+        self.assertEqual(self._apply("abc", 3, ["right"])[:2], ("abc", 3))
+
+    def test_home_end_and_ctrl_movement(self) -> None:
+        self.assertEqual(self._apply("hello", 4, ["home"])[:2], ("hello", 0))
+        self.assertEqual(self._apply("hello", 1, ["end"])[:2], ("hello", 5))
+        self.assertEqual(self._apply("hello", 4, ["\x01"])[:2], ("hello", 0))
+        self.assertEqual(self._apply("hello", 1, ["\x05"])[:2], ("hello", 5))
+        self.assertEqual(self._apply("hello", 3, ["\x02"])[:2], ("hello", 2))
+        self.assertEqual(self._apply("hello", 3, ["\x06"])[:2], ("hello", 4))
+
+    def test_kill_and_yank(self) -> None:
+        self.assertEqual(
+            self._apply("alpha beta", 5, ["\x0b", "\x19", "\x19"])[:2],
+            ("alpha beta beta", 15),
+        )
+        self.assertEqual(
+            self._apply("alpha beta", 5, ["\x15", "\x19"])[:2],
+            ("alpha beta", 5),
+        )
+
+        text, cursor, killed = self._apply("alpha beta", 10, ["\x17"])
+        self.assertEqual((text, cursor, killed), ("alpha ", 6, "beta"))
+        text, cursor, killed = self._apply("alpha beta", 6, ["\x17"])
+        self.assertEqual((text, cursor, killed), ("beta", 0, "alpha "))
+
+    def test_word_movement(self) -> None:
+        self.assertEqual(
+            self._apply("alpha beta gamma", 16, ["alt-b"])[:2],
+            ("alpha beta gamma", 11),
+        )
+        self.assertEqual(
+            self._apply("alpha beta gamma", 11, ["alt-b"])[:2],
+            ("alpha beta gamma", 6),
+        )
+        self.assertEqual(
+            self._apply("alpha beta gamma", 6, ["alt-f"])[:2],
+            ("alpha beta gamma", 10),
+        )
+        self.assertEqual(
+            self._apply("alpha beta gamma", 10, ["alt-f"])[:2],
+            ("alpha beta gamma", 16),
+        )
+
+    def test_transpose(self) -> None:
+        self.assertEqual(self._apply("abcd", 2, ["\x14"])[:2], ("acbd", 3))
+        self.assertEqual(self._apply("abcd", 4, ["\x14"])[:2], ("abdc", 4))
+        self.assertEqual(self._apply("abcd", 0, ["\x14"])[:2], ("abcd", 0))
+
+    def test_ctrl_d_is_unhandled_on_empty_buffer(self) -> None:
+        _text, _cursor, _kill, handled = hd._apply_line_edit("", 0, "\x04")
+        self.assertFalse(handled)
+
+
+class TuiKeyTests(unittest.TestCase):
+    @staticmethod
+    def _stdin() -> mock.Mock:
+        fake = mock.Mock()
+        fake.isatty.return_value = True
+        fake.fileno.return_value = 0
+        return fake
+
+    def _read_sequence(self, chunks: list) -> str:
+        selects = [([0], [], []) for _ in range(len(chunks) - 1)]
+        selects.append(([], [], []))
+        with mock.patch.object(hd.sys, "stdin", self._stdin()):
+            with mock.patch.object(hd, "termios", mock.Mock()):
+                with mock.patch.object(hd, "tty", mock.Mock()):
+                    with mock.patch.object(
+                        hd.os, "read", side_effect=chunks
+                    ):
+                        with mock.patch.object(
+                            hd.select, "select", side_effect=selects
+                        ):
+                            return hd._tui_read_key()
+
+    def test_delete_sequence(self) -> None:
+        self.assertEqual(self._read_sequence([b"\x1b", b"[", b"3", b"~"]), "delete")
+
+    def test_left_and_right_arrow_sequences(self) -> None:
+        self.assertEqual(self._read_sequence([b"\x1b", b"[", b"D"]), "left")
+        self.assertEqual(self._read_sequence([b"\x1b", b"[", b"C"]), "right")
+
+    def test_alt_word_movement_sequences(self) -> None:
+        self.assertEqual(self._read_sequence([b"\x1b", b"b"]), "alt-b")
+        self.assertEqual(self._read_sequence([b"\x1b", b"f"]), "alt-f")
+
+
 class SelectPromptTests(unittest.TestCase):
     IDS = ["ab45c55a", "ab2c55ba", "2aaa4b66", "43ecc543", "4b34cd3d"]
 
@@ -619,6 +730,52 @@ class SelectPromptTests(unittest.TestCase):
                             choice = hd._prompt_select("Ticket ID", self.IDS)
         self.assertEqual(choice, "ab45c55a")
         self.assertIn(f"{hd.color.REVERSE}ab{hd.color.RESET}45c55a", output.getvalue())
+
+    def test_live_prompt_edits_mid_prefix(self) -> None:
+        keys = ["a", "c", "left", "b", "enter"]
+        with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+            with mock.patch.object(hd, "_tui_read_key", side_effect=keys):
+                with mock.patch.object(
+                    hd.shutil,
+                    "get_terminal_size",
+                    return_value=os.terminal_size((80, 24)),
+                ):
+                    with redirect_stdout(io.StringIO()):
+                        choice = hd._prompt_select("Code", ["abc", "xyz"])
+        self.assertEqual(choice, "abc")
+
+    def test_live_prompt_home_and_end_editing(self) -> None:
+        keys = ["b", "c", "home", "a", "end", "d", "enter"]
+        with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+            with mock.patch.object(hd, "_tui_read_key", side_effect=keys):
+                with mock.patch.object(
+                    hd.shutil,
+                    "get_terminal_size",
+                    return_value=os.terminal_size((80, 24)),
+                ):
+                    with redirect_stdout(io.StringIO()):
+                        choice = hd._prompt_select("Code", ["abcd"])
+        self.assertEqual(choice, "abcd")
+
+    def test_live_prompt_ctrl_a_and_ctrl_e_editing(self) -> None:
+        keys = ["b", "c", "\x01", "a", "\x05", "d", "enter"]
+        with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+            with mock.patch.object(hd, "_tui_read_key", side_effect=keys):
+                with mock.patch.object(
+                    hd.shutil,
+                    "get_terminal_size",
+                    return_value=os.terminal_size((80, 24)),
+                ):
+                    with redirect_stdout(io.StringIO()):
+                        choice = hd._prompt_select("Code", ["abcd"])
+        self.assertEqual(choice, "abcd")
+
+    def test_live_prompt_ctrl_d_on_empty_cancels(self) -> None:
+        with mock.patch.object(hd.sys, "stdin", self._stdin(True)):
+            with mock.patch.object(hd, "_tui_read_key", return_value="\x04"):
+                with redirect_stdout(io.StringIO()):
+                    with self.assertRaises(EOFError):
+                        hd._prompt_select("Ticket ID", self.IDS)
 
     def test_live_prompt_cancels_on_escape(self) -> None:
         with mock.patch.object(hd.sys, "stdin", self._stdin(True)):

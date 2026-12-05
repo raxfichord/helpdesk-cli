@@ -69,6 +69,15 @@ for critical. Ticket IDs and other lists narrow the same way: `2` selects
 type, the matching items are redrawn with the typed prefix highlighted (when
 color is enabled); press Enter to accept. Typing the full value always works.
 
+**Editing text** in any prompt uses GNU readline line editing through the
+standard-library `readline` module, so no extra packages are needed. Move with
+Left/Right or Ctrl-B/Ctrl-F, jump with Home/End or Ctrl-A/Ctrl-E, and edit with
+Backspace/Delete, Ctrl-U (kill to start), Ctrl-K (kill to end), or Ctrl-W (kill
+the previous word). Alt-B/Alt-F move by word, Ctrl-Y yanks killed text, and
+Ctrl-T transposes characters. Your `~/.inputrc` bindings are respected. The
+live list-selection prompt supports the same cursor movements for its typed
+prefix.
+
 ## Projects (directory-based tickets)
 
 The original application keeps every ticket in one `tickets.json` file. The
@@ -458,7 +467,7 @@ Building a kanban board view in the web dashboard would give you a drag-and-drop
 
 Python 3.9+ standard library only. No external packages.
 
-The specific modules used: `argparse` for the CLI, `dataclasses` for the data model, `json` for storage, `csv` for exports, `http.server` for the web dashboard, `email.mime` for notifications, `uuid` for ticket IDs, `datetime` for timestamps and SLA math, `re` for project search, `pathlib` for project directories, `subprocess`/`shlex` for launching your editor, `termios`/`tty` for TUI key handling, and ANSI escape codes for terminal colors.
+The specific modules used: `argparse` for the CLI, `dataclasses` for the data model, `json` for storage, `csv` for exports, `http.server` for the web dashboard, `email.mime` for notifications, `uuid` for ticket IDs, `datetime` for timestamps and SLA math, `re` for project search, `pathlib` for project directories, `subprocess`/`shlex` for launching your editor, `readline` for line editing, `termios`/`tty` for TUI key handling, and ANSI escape codes for terminal colors.
 
 ## License
 

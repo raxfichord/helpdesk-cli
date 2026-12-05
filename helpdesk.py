@@ -35,6 +35,11 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+try:  # Standard library; enables GNU readline editing for input().
+    import readline  # noqa: F401
+except ImportError:  # pragma: no cover - platform without readline
+    readline = None  # type: ignore[assignment]
+
 try:  # POSIX-only; the TUI degrades to line input when unavailable.
     import termios
     import tty
@@ -1266,6 +1271,136 @@ def _resolve_select(
     return None, matches
 
 
+def _display_width(text: str) -> int:
+    """Return the terminal column width of *text*.
+
+    Combining marks take no columns and East-Asian wide/fullwidth
+    characters take two.  ANSI escape sequences are not expected in the
+    strings this helper is used with.
+    """
+    width = 0
+    for char in text:
+        if unicodedata.combining(char):
+            continue
+        width += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+    return width
+
+
+def _word_start(text: str, cursor: int) -> int:
+    """Return the position at the start of the word before *cursor*."""
+    index = cursor
+    while index > 0 and not (
+        text[index - 1].isalnum() or text[index - 1] == "_"
+    ):
+        index -= 1
+    while index > 0 and (text[index - 1].isalnum() or text[index - 1] == "_"):
+        index -= 1
+    return index
+
+
+def _word_end(text: str, cursor: int) -> int:
+    """Return the position at the end of the word after *cursor*."""
+    index = cursor
+    while index < len(text) and not (
+        text[index].isalnum() or text[index] == "_"
+    ):
+        index += 1
+    while index < len(text) and (text[index].isalnum() or text[index] == "_"):
+        index += 1
+    return index
+
+
+def _apply_line_edit(
+    text: str,
+    cursor: int,
+    key: str,
+    kill_buffer: str = "",
+) -> Tuple[str, int, str, bool]:
+    """Apply one readline-style editing key to a text buffer.
+
+    Args:
+        text: The current line text.
+        cursor: Insertion point, from 0 through ``len(text)``.
+        key: A key name returned by :func:`_tui_read_key`, or a printable
+            character.
+        kill_buffer: Text saved by the most recent kill command.
+
+    Returns:
+        A ``(text, cursor, kill_buffer, handled)`` tuple.  ``handled`` is
+        ``False`` when the key is not an editing command.
+    """
+    cursor = max(0, min(cursor, len(text)))
+
+    if key in ("left", "\x02"):
+        return text, max(0, cursor - 1), kill_buffer, True
+    if key in ("right", "\x06"):
+        return text, min(len(text), cursor + 1), kill_buffer, True
+    if key in ("home", "\x01"):
+        return text, 0, kill_buffer, True
+    if key in ("end", "\x05"):
+        return text, len(text), kill_buffer, True
+
+    if key in ("\x7f", "\x08", "backspace"):
+        if cursor > 0:
+            text = text[: cursor - 1] + text[cursor:]
+            cursor -= 1
+        return text, cursor, kill_buffer, True
+
+    if key == "delete":
+        if cursor < len(text):
+            text = text[:cursor] + text[cursor + 1:]
+        return text, cursor, kill_buffer, True
+
+    if key == "\x04":  # Ctrl-D deletes at point; EOF is handled by callers.
+        if cursor < len(text):
+            text = text[:cursor] + text[cursor + 1:]
+            return text, cursor, kill_buffer, True
+        return text, cursor, kill_buffer, False
+
+    if key == "\x0b":  # Ctrl-K kills to end of line.
+        kill_buffer = text[cursor:]
+        return text[:cursor], cursor, kill_buffer, True
+
+    if key == "\x15":  # Ctrl-U kills to start of line.
+        kill_buffer = text[:cursor]
+        return text[cursor:], 0, kill_buffer, True
+
+    if key == "\x17":  # Ctrl-W kills the previous word.
+        start = _word_start(text, cursor)
+        kill_buffer = text[start:cursor]
+        return text[:start] + text[cursor:], start, kill_buffer, True
+
+    if key == "\x19":  # Ctrl-Y yanks the last killed text.
+        if kill_buffer:
+            text = text[:cursor] + kill_buffer + text[cursor:]
+            cursor += len(kill_buffer)
+        return text, cursor, kill_buffer, True
+
+    if key == "alt-b":
+        return text, _word_start(text, cursor), kill_buffer, True
+
+    if key == "alt-f":
+        return text, _word_end(text, cursor), kill_buffer, True
+
+    if key == "\x14":  # Ctrl-T transposes the characters around point.
+        if len(text) >= 2 and cursor > 0:
+            index = len(text) - 2 if cursor >= len(text) else cursor - 1
+            text = (
+                text[:index]
+                + text[index + 1]
+                + text[index]
+                + text[index + 2:]
+            )
+            cursor = min(len(text), index + 2)
+        return text, cursor, kill_buffer, True
+
+    if len(key) == 1 and key.isprintable():
+        text = text[:cursor] + key + text[cursor:]
+        return text, cursor + 1, kill_buffer, True
+
+    return text, cursor, kill_buffer, False
+
+
 def _render_select_choice(
     choice: str,
     typed: str,
@@ -1282,6 +1417,23 @@ def _render_select_choice(
     return text
 
 
+def _select_prompt_prefix(
+    prompt_text: str,
+    choices: List[str],
+    inline_choices: bool,
+    default: Optional[str],
+    allow_empty: bool,
+) -> str:
+    """Return the fixed text shown before the typed selection input."""
+    inline = f" [{', '.join(choices)}]" if inline_choices else ""
+    hint = ""
+    if default is not None:
+        hint = f" (Enter keeps {default})"
+    elif allow_empty:
+        hint = " (Enter skips)"
+    return f"{prompt_text}{inline}{hint}: "
+
+
 def _select_block(
     prompt_text: str,
     typed: str,
@@ -1293,13 +1445,10 @@ def _select_block(
     allow_empty: bool = False,
 ) -> List[str]:
     """Build the redrawable lines for an interactive selection prompt."""
-    inline = f" [{', '.join(choices)}]" if inline_choices else ""
-    hint = ""
-    if default is not None:
-        hint = f" (Enter keeps {default})"
-    elif allow_empty:
-        hint = " (Enter skips)"
-    lines = [f"{prompt_text}{inline}{hint}: {typed}"]
+    prefix = _select_prompt_prefix(
+        prompt_text, choices, inline_choices, default, allow_empty
+    )
+    lines = [f"{prefix}{typed}"]
 
     if not typed.strip() and inline_choices and not annotations:
         return lines
@@ -1330,6 +1479,26 @@ def _erase_select_block(count: int) -> None:
         sys.stdout.write("\r\033[2K\033[1B")
     sys.stdout.write(f"\033[{count}A\r")
     sys.stdout.flush()
+
+
+def _place_select_cursor(
+    prefix: str, typed: str, cursor: int, drawn: int
+) -> None:
+    """Move the terminal cursor to *cursor* within the prompt's first line."""
+    if drawn <= 0:
+        return
+    column = _display_width(prefix) + _display_width(typed[:cursor])
+    sys.stdout.write(f"\033[{drawn}A\r")
+    if column:
+        sys.stdout.write(f"\033[{column}C")
+    sys.stdout.flush()
+
+
+def _select_cursor_to_bottom(drawn: int) -> None:
+    """Move from the prompt's first line back below the drawn block."""
+    if drawn > 0:
+        sys.stdout.write(f"\033[{drawn}B\r")
+        sys.stdout.flush()
 
 
 def _prompt_select_line(
@@ -1372,7 +1541,8 @@ def _prompt_select(
     """Prompt the user to pick from a list by shortest unique prefix.
 
     On a terminal, keystrokes are read live and the matching choices are
-    redrawn with the typed prefix highlighted.  The user presses Enter to
+    redrawn with the typed prefix highlighted.  The typed prefix supports
+    readline-style cursor movement and editing.  The user presses Enter to
     accept once the prefix identifies a single choice.  Otherwise the entry
     is read a line at a time.
 
@@ -1407,6 +1577,8 @@ def _prompt_select(
         )
 
     typed = ""
+    cursor = 0
+    kill_buffer = ""
     drawn = 0
     while True:
         width = max(20, shutil.get_terminal_size().columns)
@@ -1420,17 +1592,23 @@ def _prompt_select(
             default,
             allow_empty,
         )
+        prefix = _select_prompt_prefix(
+            prompt_text, choices, inline_choices, default, allow_empty
+        )
         _erase_select_block(drawn)
         for line in lines:
             sys.stdout.write(line + "\n")
         sys.stdout.flush()
         drawn = len(lines)
+        _place_select_cursor(prefix, typed, cursor, drawn)
 
         try:
             key = _tui_read_key()
         except KeyboardInterrupt:
+            _select_cursor_to_bottom(drawn)
             _erase_select_block(drawn)
             raise
+        _select_cursor_to_bottom(drawn)
         if key in ("eof", "esc"):
             _erase_select_block(drawn)
             raise EOFError
@@ -1446,11 +1624,12 @@ def _prompt_select(
             sys.stdout.write("\a")
             sys.stdout.flush()
             continue
-        if key in ("\x7f", "\x08"):
-            typed = typed[:-1]
-            continue
-        if len(key) == 1 and key.isprintable():
-            typed += key
+        if key == "\x04" and not typed:
+            _erase_select_block(drawn)
+            raise EOFError
+        typed, cursor, kill_buffer, _handled = _apply_line_edit(
+            typed, cursor, key, kill_buffer
+        )
 
 
 def _prompt_choice(
@@ -3275,9 +3454,9 @@ def _tui_read_key() -> str:
     accepting words such as ``up`` or ``down``.
 
     Returns:
-        One of ``up``, ``down``, ``home``, ``end``, ``pageup``,
-        ``pagedown``, ``enter``, ``esc``, ``eof``, or the typed
-        character.
+        One of ``up``, ``down``, ``left``, ``right``, ``home``, ``end``,
+        ``pageup``, ``pagedown``, ``delete``, ``alt-b``, ``alt-f``,
+        ``enter``, ``esc``, ``eof``, or the typed character.
     """
     if termios is None or tty is None or not sys.stdin.isatty():
         try:
@@ -3313,10 +3492,15 @@ def _tui_read_key() -> str:
                 b"OA": "up",
                 b"[B": "down",
                 b"OB": "down",
+                b"[C": "right",
+                b"OC": "right",
+                b"[D": "left",
+                b"OD": "left",
                 b"[H": "home",
                 b"OH": "home",
                 b"[F": "end",
                 b"OF": "end",
+                b"[3~": "delete",
                 b"[5~": "pageup",
                 b"[6~": "pagedown",
             }
@@ -3326,6 +3510,10 @@ def _tui_read_key() -> str:
                 return "home"
             if sequence in (b"[4~", b"[8~"):
                 return "end"
+            if sequence in (b"b", b"B"):
+                return "alt-b"
+            if sequence in (b"f", b"F"):
+                return "alt-f"
             return "esc"
         try:
             return first.decode("utf-8")
